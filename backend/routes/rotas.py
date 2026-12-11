@@ -5,10 +5,13 @@ import os
 from datetime import datetime, timedelta, date
 from flask import (
     Blueprint, render_template, request, redirect, url_for, 
-    flash, jsonify, session, current_app, send_from_directory
+    flash, jsonify, session, current_app, send_from_directory, abort
 )
 from flask_login import login_user, logout_user, login_required, current_user
+from flask_wtf.csrf import generate_csrf, validate_csrf
+from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.utils import secure_filename
+from wtforms.validators import ValidationError
 from backend.models.modelos import (
     db, Usuario, Setor, Chamado, Mensagem, Anexo, 
     LogOperacao, Notificacao, StatusChamado, Prioridade, PerfilUsuario
@@ -557,7 +560,153 @@ def chamado_detalhe(chamado_id):
                          chamado=chamado,
                          mensagens=mensagens,
                          anexos=anexos,
-                         usuarios_setor=usuarios_setor)
+                         usuarios_setor=usuarios_setor,
+                         token_chamado=generate_csrf() if chamado.usuario_id == current_user.id else None)
+
+
+def obter_chamado_proprio(chamado_id):
+    chamado = Chamado.query.get_or_404(chamado_id)
+    if chamado.usuario_id != current_user.id:
+        abort(403)
+
+    if request.method == 'POST':
+        try:
+            validate_csrf(request.form.get('csrf_token'))
+        except ValidationError:
+            abort(400, description='Sessão do formulário inválida. Reabra a página e tente novamente.')
+
+    return chamado
+
+
+@main.route('/chamados/<int:chamado_id>/editar', methods=['GET', 'POST'])
+@login_required
+def editar_chamado(chamado_id):
+    chamado = obter_chamado_proprio(chamado_id)
+    setores = Setor.query.filter(
+        db.or_(Setor.ativo.is_(True), Setor.id == chamado.setor_destino_id)
+    ).order_by(Setor.nome).all()
+
+    campos = ('titulo', 'descricao', 'local', 'area_patrimonial', 'prioridade',
+              'setor_destino_id', 'data_preferencial')
+    dados = {campo: getattr(chamado, campo) for campo in campos}
+    dados['area_patrimonial'] = chamado.area_patrimonial or ''
+    dados['data_preferencial'] = (
+        chamado.data_preferencial.isoformat(timespec='minutes') if chamado.data_preferencial else ''
+    )
+
+    if request.method == 'POST':
+        dados = {campo: request.form.get(campo, '').strip() for campo in campos}
+        dados['setor_destino_id'] = request.form.get('setor_destino_id', type=int)
+
+        erros = []
+        if not 5 <= len(dados['titulo']) <= 200:
+            erros.append('O título deve ter entre 5 e 200 caracteres.')
+        if len(dados['descricao']) < 10:
+            erros.append('A descrição deve ter pelo menos 10 caracteres.')
+        if not 1 <= len(dados['local']) <= 200:
+            erros.append('Informe um local com até 200 caracteres.')
+        if len(dados['area_patrimonial']) > 100:
+            erros.append('A área patrimonial deve ter até 100 caracteres.')
+        if dados['prioridade'] not in {prioridade.value for prioridade in Prioridade}:
+            erros.append('Selecione uma prioridade válida.')
+        if dados['setor_destino_id'] not in {setor.id for setor in setores}:
+            erros.append('Selecione um setor de destino válido.')
+
+        data_preferencial = None
+        if dados['data_preferencial']:
+            try:
+                data_preferencial = datetime.strptime(dados['data_preferencial'], '%Y-%m-%dT%H:%M')
+                if (chamado.data_preferencial
+                        and dados['data_preferencial'] == chamado.data_preferencial.isoformat(timespec='minutes')):
+                    data_preferencial = chamado.data_preferencial
+            except ValueError:
+                erros.append('Data preferencial inválida.')
+
+        if erros:
+            for erro in erros:
+                flash(erro, 'error')
+        else:
+            mudou_setor = dados['setor_destino_id'] != chamado.setor_destino_id
+            try:
+                chamado.titulo = dados['titulo']
+                chamado.descricao = dados['descricao']
+                chamado.local = dados['local']
+                chamado.area_patrimonial = dados['area_patrimonial'] or None
+                chamado.prioridade = Prioridade(dados['prioridade'])
+                chamado.data_preferencial = data_preferencial
+                if mudou_setor:
+                    chamado.setor_destino_id = dados['setor_destino_id']
+                    chamado.atendente_id = None
+                    destinatarios = Usuario.query.filter_by(
+                        setor_id=chamado.setor_destino_id, ativo=True, perfil=PerfilUsuario.SETOR
+                    ).all()
+                    for destinatario in destinatarios:
+                        db.session.add(Notificacao(
+                            usuario_id=destinatario.id,
+                            titulo='Chamado encaminhado ao seu setor',
+                            mensagem=f'Chamado #{chamado_id}: {chamado.titulo}',
+                            link=url_for('main.chamado_detalhe', chamado_id=chamado_id)
+                        ))
+
+                db.session.add(LogOperacao(
+                    usuario_id=current_user.id, acao='editar', entidade='chamado',
+                    entidade_id=chamado_id, ip_address=request.remote_addr
+                ))
+                db.session.commit()
+            except SQLAlchemyError:
+                db.session.rollback()
+                current_app.logger.exception('Erro ao editar chamado #%s', chamado_id)
+                flash('Não foi possível salvar as alterações.', 'error')
+            else:
+                flash('Chamado atualizado com sucesso!', 'success')
+                return redirect(url_for('main.chamado_detalhe', chamado_id=chamado_id))
+
+    return render_template('novo_chamado.html', setores=setores, dados=dados,
+                           chamado_edicao_id=chamado_id, token_chamado=generate_csrf())
+
+
+@main.route('/chamados/<int:chamado_id>/excluir', methods=['POST'])
+@login_required
+def excluir_chamado(chamado_id):
+    chamado = obter_chamado_proprio(chamado_id)
+    link = url_for('main.chamado_detalhe', chamado_id=chamado_id)
+
+    try:
+        arquivos = {anexo.caminho_arquivo for anexo in chamado.anexos}
+        db.session.delete(chamado)
+        Notificacao.query.filter(
+            Notificacao.link.in_({link, f'/chamados/{chamado_id}'})
+        ).delete(synchronize_session=False)
+        db.session.add(LogOperacao(
+            usuario_id=current_user.id, acao='excluir', entidade='chamado',
+            entidade_id=chamado_id, ip_address=request.remote_addr
+        ))
+        db.session.flush()
+
+        # Anexos antigos podem compartilhar o mesmo arquivo no disco.
+        arquivos_em_uso = {
+            caminho for (caminho,) in db.session.query(Anexo.caminho_arquivo)
+            .filter(Anexo.caminho_arquivo.in_(arquivos))
+        }
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception('Erro ao excluir chamado #%s', chamado_id)
+        flash('Não foi possível excluir o chamado.', 'error')
+        return redirect(link)
+
+    for arquivo in arquivos - arquivos_em_uso:
+        if not arquivo or arquivo != os.path.basename(arquivo) or arquivo in {'.', '..'}:
+            continue
+        try:
+            os.remove(os.path.join(current_app.config['UPLOAD_FOLDER'], arquivo))
+        except FileNotFoundError:
+            pass
+        except OSError:
+            current_app.logger.exception('Erro ao remover arquivo do chamado #%s', chamado_id)
+
+    flash('Chamado excluído com sucesso!', 'success')
+    return redirect(url_for('main.meus_chamados'))
 
 
 

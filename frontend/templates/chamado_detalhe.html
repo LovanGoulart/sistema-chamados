@@ -149,6 +149,21 @@
 
         </div>
 
+        {% if token_chamado %}
+        <div class="chamado-acoes-autor">
+            <a href="{{ url_for('main.editar_chamado', chamado_id=chamado.id) }}" class="btn btn-sm btn-outline">
+                <i class="fas fa-pen" aria-hidden="true"></i> Editar
+            </a>
+            <form method="POST" action="{{ url_for('main.excluir_chamado', chamado_id=chamado.id) }}"
+                  onsubmit="return window.confirm('Excluir este chamado e seu histórico? Esta ação é definitiva.');">
+                <input type="hidden" name="csrf_token" value="{{ token_chamado }}">
+                <button type="submit" class="btn btn-sm btn-outline">
+                    <i class="fas fa-trash-alt" aria-hidden="true"></i> Excluir
+                </button>
+            </form>
+        </div>
+        {% endif %}
+
     </div>
 
 
@@ -1252,6 +1267,25 @@
 
 .header-info-col {
     min-width: 0;
+}
+
+.chamado-acoes-autor {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    width: min(100%, 13rem);
+    margin-top: 14px;
+}
+
+.chamado-acoes-autor form {
+    margin: 0;
+}
+
+.chamado-acoes-autor .btn {
+    width: 100%;
+    min-height: 34px;
+    padding: 6px 8px;
+    line-height: 1.2;
 }
 
 .header-badges {

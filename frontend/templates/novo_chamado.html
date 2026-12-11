@@ -1,7 +1,8 @@
 {% extends "base.html" %}
 
-{% block title %}Novo Chamado{% endblock %}
-{% block page_title %}Novo Chamado{% endblock %}
+{% set modo_edicao = chamado_edicao_id is defined %}
+{% block title %}{{ 'Editar chamado #' ~ chamado_edicao_id if modo_edicao else 'Novo Chamado' }}{% endblock %}
+{% block page_title %}{{ 'Editar chamado #' ~ chamado_edicao_id if modo_edicao else 'Novo Chamado' }}{% endblock %}
 
 {% block content %}
 <!--<div class="page-header">
@@ -13,7 +14,12 @@
 
 <div class="card">
     <div class="card-body">
+        {% if modo_edicao %}
+        <form method="POST" action="{{ url_for('main.editar_chamado', chamado_id=chamado_edicao_id) }}" class="form-chamado">
+            <input type="hidden" name="csrf_token" value="{{ token_chamado }}">
+        {% else %}
         <form method="POST" action="{{ url_for('main.novo_chamado') }}" class="form-chamado" novalidate enctype="multipart/form-data" id="formNovoChamado">
+        {% endif %}
             <div class="form-row">
                 <div class="form-group form-group-large">
                     <label for="titulo">Título do chamado *</label>
@@ -46,11 +52,11 @@
             <div class="form-row">
                 <div class="form-group">
                     <label for="local">Local / Área *</label>
-                    <input type="text" id="local" name="local" placeholder="Ex: Sala 101 - Bloco A" required value="{{ dados.local if dados else '' }}">
+                    <input type="text" id="local" name="local" placeholder="Ex: Sala 101 - Bloco A" required{% if modo_edicao %} maxlength="200"{% endif %} value="{{ dados.local if dados else '' }}">
                 </div>
                 <div class="form-group">
                     <label for="area_patrimonial">Área Patrimonial</label>
-                    <input type="text" id="area_patrimonial" name="area_patrimonial" placeholder="Ex: Bloco A, Bloco Principal" value="{{ dados.area_patrimonial if dados else '' }}">
+                    <input type="text" id="area_patrimonial" name="area_patrimonial" placeholder="Ex: Bloco A, Bloco Principal"{% if modo_edicao %} maxlength="100"{% endif %} value="{{ dados.area_patrimonial if dados else '' }}">
                 </div>
             </div>
 
@@ -70,6 +76,7 @@
                 </div>
             </div>
 
+            {% if not modo_edicao %}
             <!-- Upload de Anexos -->
             <div class="form-row">
                 <div class="form-group form-group-full">
@@ -86,13 +93,24 @@
                 </div>
             </div>
 
+            {% endif %}
+
             <div class="form-actions">
+                {% if modo_edicao %}
+                <a href="{{ url_for('main.chamado_detalhe', chamado_id=chamado_edicao_id) }}" class="btn btn-outline">
+                    <i class="fas fa-times"></i> Cancelar
+                </a>
+                <button type="submit" class="btn btn-primary">
+                    <i class="fas fa-check"></i> Salvar alterações
+                </button>
+                {% else %}
                 <a href="{{ url_for('main.chamados') }}" class="btn btn-outline">
                     <i class="fas fa-times"></i> Cancelar
                 </a>
                 <button type="submit" class="btn btn-primary">
                     <i class="fas fa-paper-plane"></i> Abrir Chamado
                 </button>
+                {% endif %}
             </div>
         </form>
     </div>
@@ -100,6 +118,7 @@
 {% endblock %}
 
 {% block extra_js %}
+{% if not modo_edicao %}
 <script>
 // ========== LIMPAR DADOS DO AUTO-REFRESH APÓS ENVIO BEM-SUCEDIDO ==========
 // Esta função roda IMEDIATAMENTE (antes do DOMContentLoaded do base.html)
@@ -211,4 +230,5 @@ document.addEventListener('DOMContentLoaded', function() {
     }
 });
 </script>
+{% endif %}
 {% endblock %}
